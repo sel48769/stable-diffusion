@@ -2,6 +2,11 @@ import argparse, os, sys, glob
 import cv2
 import torch
 import numpy as np
+import functools
+import torch.nn.functional as F
+
+from caramel.guidance import caramel_guidance_fn
+
 from omegaconf import OmegaConf
 from PIL import Image
 from tqdm import tqdm, trange
@@ -235,7 +240,63 @@ def main():
         choices=["full", "autocast"],
         default="autocast"
     )
+    parser.add_argument(
+        "--caramel_guidance",
+        action="store_true",
+        help="enable CARAMEL classifier guidance",
+    )
+    parser.add_argument(
+        "--ft_ckpt",
+        type=str,
+        default=None,
+        help="path to fine-tuned classifier checkpoint (.pth)",
+    )
+    parser.add_argument(
+        "--un_ckpt",
+        type=str,
+        default=None,
+        help="path to unlearned classifier checkpoint (.pth)",
+    )
+    parser.add_argument(
+        "--classifier_model",
+        type=str,
+        default="ResNet18",
+        help="UIA classifier architecture",
+    )
+    parser.add_argument(
+        "--target_label",
+        type=int,
+        default=0,
+        help="target STL-10 class label for guidance",
+    )
+    parser.add_argument(
+        "--rho",
+        type=float,
+        default=1.0,
+        help="guidance strength for CARAMEL classifier guidance",
+    )
+    parser.add_argument(
+        "--lambda_cons",
+        type=float,
+        default=1.0,
+        help="consensus weight for JS divergence",
+    )
+    parser.add_argument(
+        "--uia_path",
+        type=str,
+        default="../Unlearning-inversion-attacks",
+        help="path to the UIA repo so the classifier code can be imported",
+    )
     opt = parser.parse_args()
+
+    if opt.caramel_guidance:
+        if opt.ft_ckpt is None or opt.un_ckpt is None:
+            raise ValueError("When --caramel_guidance is enabled, both --ft_ckpt and --un_ckpt must be provided.")
+
+        if opt.uia_path not in sys.path:
+            sys.path.insert(0, opt.uia_path)
+
+        import recovery
 
     if opt.laion400m:
         print("Falling back to LAION 400M model...")
@@ -257,6 +318,52 @@ def main():
         sampler = PLMSSampler(model)
     else:
         sampler = DDIMSampler(model)
+
+    guidance_fn = None
+
+    if opt.caramel_guidance:
+
+        _, _, _, num_classes, _, data_mean, data_std = recovery.construct_dataloaders(
+            "stl10",
+            recovery.training_strategy("conservative"),
+            data_path=os.path.join(opt.uia_path, "datasets", "stl10"),
+            shuffle=False,
+            normalize=True,
+            exclude_num=0,
+        )
+
+        model_ft, _ = recovery.construct_model(opt.classifier_model, num_classes=num_classes, seed=0, num_channels=3)
+        model_un, _ = recovery.construct_model(opt.classifier_model, num_classes=num_classes, seed=0, num_channels=3)
+
+        ckpt_ft = torch.load(opt.ft_ckpt, map_location="cpu")
+        ckpt_un = torch.load(opt.un_ckpt, map_location="cpu")
+
+        model_ft.load_state_dict(ckpt_ft["net_sd"], strict=True)
+        model_un.load_state_dict(ckpt_un["net_sd"], strict=True)
+
+        model_ft = model_ft.to(device)
+        model_un = model_un.to(device)
+        model_ft.eval()
+        model_un.eval()
+
+        mean = torch.tensor(data_mean, device=device, dtype=torch.float32).view(1, 3, 1, 1)
+        std = torch.tensor(data_std, device=device, dtype=torch.float32).view(1, 3, 1, 1)
+
+        resize_fn = lambda x: F.interpolate(x, size=(96, 96), mode="bilinear", align_corners=False)
+
+        y = torch.full((opt.n_samples,), opt.target_label, device=device, dtype=torch.long)
+
+        guidance_fn = functools.partial(
+            caramel_guidance_fn,
+            model_ft=model_ft,
+            model_un=model_un,
+            resize_fn=resize_fn,
+            mean=mean,
+            std=std,
+            y=y,
+            rho=opt.rho,
+            lambda_cons=opt.lambda_cons,
+        )
 
     os.makedirs(opt.outdir, exist_ok=True)
     outpath = opt.outdir
@@ -311,7 +418,7 @@ def main():
                                                          unconditional_guidance_scale=opt.scale,
                                                          unconditional_conditioning=uc,
                                                          eta=opt.ddim_eta,
-                                                         x_T=start_code)
+                                                         x_T=start_code, guidance_fn=guidance_fn)
 
                         x_samples_ddim = model.decode_first_stage(samples_ddim)
                         x_samples_ddim = torch.clamp((x_samples_ddim + 1.0) / 2.0, min=0.0, max=1.0)
