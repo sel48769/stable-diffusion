@@ -322,18 +322,24 @@ def main():
     guidance_fn = None
 
     if opt.caramel_guidance:
+        from recovery.consts import stl10_mean, stl10_std
 
-        _, _, _, num_classes, _, data_mean, data_std = recovery.construct_dataloaders(
-            "stl10",
-            recovery.training_strategy("conservative"),
-            data_path=os.path.join(opt.uia_path, "datasets", "stl10"),
-            shuffle=False,
-            normalize=True,
-            exclude_num=0,
+        num_classes = 10
+        data_mean = stl10_mean
+        data_std = stl10_std
+
+        model_ft, _ = recovery.construct_model(
+            opt.classifier_model,
+            num_classes=num_classes,
+            seed=0,
+            num_channels=3,
         )
-
-        model_ft, _ = recovery.construct_model(opt.classifier_model, num_classes=num_classes, seed=0, num_channels=3)
-        model_un, _ = recovery.construct_model(opt.classifier_model, num_classes=num_classes, seed=0, num_channels=3)
+        model_un, _ = recovery.construct_model(
+            opt.classifier_model,
+            num_classes=num_classes,
+            seed=0,
+            num_channels=3,
+        )
 
         ckpt_ft = torch.load(opt.ft_ckpt, map_location="cpu")
         ckpt_un = torch.load(opt.un_ckpt, map_location="cpu")
