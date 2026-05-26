@@ -1,0 +1,20 @@
+label,prompt,num_images
+5,a golden retriever sitting outside,5
+5,a black dog running in grass,5
+5,a small puppy indoors,5
+5,a dog at the beach,5
+
+3,a fluffy cat on a couch,5
+3,a black cat outside at night,5
+3,a kitten playing with yarn,5
+3,a cat sleeping in sunlight,5
+
+0,a passenger airplane in the sky,5
+0,a jet flying over mountains,5
+0,an airplane at an airport,5
+0,a plane during sunset,5
+
+1,a bird sitting on a branch,5
+1,a parrot indoors,5
+1,a bird flying over water,5
+1,a small sparrow in grass,5
